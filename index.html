@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>軟體光柵化器 — 從零手刻三角形管線</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#9aa7b4;--acc:#58a6ff;--acc2:#f0883e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI","Microsoft JhengHei",sans-serif;line-height:1.55}
+main{max-width:980px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:1.45rem;margin:.2em 0 .1em}
+.sub{color:var(--mut);margin:.1em 0 1em;font-size:.95rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+canvas#view{width:100%;aspect-ratio:4/3;display:block;background:#05070a;border:1px solid var(--line);border-radius:8px;touch-action:none;cursor:grab}
+canvas#view:active{cursor:grabbing}
+.grid{display:grid;grid-template-columns:1fr;gap:10px 18px}
+@media(min-width:640px){.grid{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.9rem;color:var(--mut)}
+label b{color:var(--tx);font-weight:600}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select,button{background:#0d1117;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.95rem;width:100%}
+button{cursor:pointer;background:#1c2733}
+button:hover{border-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 140px}
+.chk{display:flex;align-items:center;gap:8px;color:var(--tx);font-size:.95rem;padding:6px 0}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media(min-width:640px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.stat .k{font-size:.78rem;color:var(--mut)}
+.stat .v{font-size:1.15rem;font-variant-numeric:tabular-nums}
+h2{font-size:1.1rem;margin:.2em 0 .5em}
+p,li{font-size:.93rem}
+.mut{color:var(--mut)}
+code{background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:0 4px;font-size:.88em}
+footer{color:var(--mut);font-size:.82rem;border-top:1px solid var(--line);margin-top:20px;padding-top:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>軟體光柵化器</h1>
+<p class="sub">不用 GPU、不用 WebGL：MVP 變換 → 背面剔除 → 邊函數光柵化 → 重心座標內插 → Z-buffer，全部在 CPU 上逐像素手算。拖曳畫面可旋轉模型。</p>
+
+<div class="card">
+<canvas id="view" width="640" height="480" aria-label="光柵化渲染畫面"></canvas>
+<div class="stats" style="margin-top:10px">
+<div class="stat"><div class="k">FPS（移動平均）</div><div class="v" id="stFps">–</div></div>
+<div class="stat"><div class="k">三角形（繪製 / 總數）</div><div class="v" id="stTri">–</div></div>
+<div class="stat"><div class="k">被背面剔除</div><div class="v" id="stCull">–</div></div>
+<div class="stat"><div class="k">實際寫入像素</div><div class="v" id="stPix">–</div></div>
+</div>
+<p class="mut" id="status" style="margin:.6em 0 0"></p>
+</div>
+
+<div class="card">
+<h2>控制</h2>
+<div class="grid">
+<label><b>模型</b>
+<select id="selMesh">
+<option value="torus">圓環體 Torus</option>
+<option value="cube">立方體 Cube</option>
+<option value="teapot">茶壺狀旋轉體（近似）</option>
+</select></label>
+<label><b>著色模式</b>
+<select id="selShade">
+<option value="phong">Phong（逐像素法線）</option>
+<option value="gouraud">Gouraud（逐頂點顏色）</option>
+<option value="flat">Flat（逐面顏色）</option>
+</select></label>
+<label><b>內部解析度倍率</b> <span id="vScale"></span>
+<input type="range" id="rngScale" min="0.25" max="1.5" step="0.05" value="0.6"></label>
+<label><b>視野角 FOV</b> <span id="vFov"></span>
+<input type="range" id="rngFov" min="30" max="90" step="1" value="55"></label>
+<label><b>光源方位角</b> <span id="vLight"></span>
+<input type="range" id="rngLight" min="-180" max="180" step="1" value="40"></label>
+<label><b>鏡面反射強度</b> <span id="vSpec"></span>
+<input type="range" id="rngSpec" min="0" max="1.5" step="0.05" value="0.7"></label>
+</div>
+<div class="row" style="margin-top:6px">
+<label class="chk"><input type="checkbox" id="chkWire"> 線框 Wireframe</label>
+<label class="chk"><input type="checkbox" id="chkCull" checked> 背面剔除</label>
+<label class="chk"><input type="checkbox" id="chkSpin" checked> 自動旋轉</label>
+</div>
+<div class="row">
+<button id="btnReset" type="button">重置視角</button>
+<button id="btnPause" type="button">暫停</button>
+</div>
+</div>
+
+<div class="card">
+<h2>管線在做什麼</h2>
+<ul>
+<li><b>MVP 變換</b>：模型矩陣（旋轉）× 檢視矩陣（相機在原點看向 −Z）× 透視投影矩陣，再做透視除法得到 NDC，映射到螢幕座標。</li>
+<li><b>背面剔除</b>：在檢視空間算面法線與「相機→面中心」向量的內積；法線背對相機（內積 ≥ 0）的三角形直接丟棄，約省一半工作量。</li>
+<li><b>邊函數光柵化</b>：對包圍盒內每個像素算三個邊函數（有號面積），全同號即在三角形內，同時得到重心座標。</li>
+<li><b>透視正確內插</b>：屬性不直接用重心座標內插，而是先乘上 1/w、內插後再除以內插出的 1/w，否則近大遠小的表面上顏色與法線會歪掉。</li>
+<li><b>Z-buffer</b>：每像素存目前最近的深度（以 1/w 表示，越大越近），更近的片段才覆寫。</li>
+<li><b>三種著色</b>：Flat 整面一色；Gouraud 在頂點算光照再內插顏色；Phong 內插法線、逐像素算光照，高光最準也最貴。</li>
+</ul>
+<h2>誠實標示的簡化與近似</h2>
+<ul>
+<li>「茶壺」是<b>旋轉體（lathe）近似</b>：用一條剖面曲線繞 Y 軸旋轉出壺身與壺蓋，<b>不是</b> Utah teapot 的 Bézier 曲面，也沒有壺嘴與把手。</li>
+<li>立方體每個面使用獨立頂點與面法線，所以它的 Gouraud 結果與 Flat 相同；圓環與茶壺用平滑法線才看得出差別。</li>
+<li>沒有裁剪（clipping）階段：三角形只要有任一頂點跑到相機後方（w ≤ 0）就整顆丟棄；本頁模型都完整在視錐內，所以看不出來，但這不是完整的管線。</li>
+<li>光照是簡化的 Phong 模型（環境光＋漫反射＋鏡面反射，單一方向光），沒有陰影、沒有材質貼圖、沒有抗鋸齒（MSAA），邊緣鋸齒是真實的逐像素取樣結果。</li>
+<li>解析度倍率越低，內部緩衝越小、FPS 越高，畫面以最近鄰放大，像素感是刻意保留來觀察光柵化的。</li>
+</ul>
+</div>
+
+<footer>免責聲明：本頁為教育與資訊用途的互動示範，所有渲染皆在本機瀏覽器以 JavaScript 計算，未使用任何外部資源。模型與光照皆為簡化近似，不代表真實 GPU 管線的完整行為；效能數字依裝置而異。內容僅供學習參考，不構成任何專業建議。</footer>
+</main>
+
+<script>
+"use strict";
+/* ================= 向量 / 矩陣（列主序 mat4，與 OpenGL 慣例相同） ================= */
+const V={
+ add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],
+ sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],
+ scale:(a,s)=>[a[0]*s,a[1]*s,a[2]*s],
+ dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
+ cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+ len:a=>Math.hypot(a[0],a[1],a[2]),
+ norm:a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
+};
+function matIdentity(){return[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];}
+function matMul(a,b){ /* 回傳 a*b（先套 b 再套 a） */
+ const o=new Array(16).fill(0);
+ for(let c=0;c<4;c++)for(let r=0;r<4;r++){
+  let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];
+  o[c*4+r]=s;
+ }
+ return o;
+}
+function matRotX(t){const c=Math.cos(t),s=Math.sin(t);return[1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1];}
+function matRotY(t){const c=Math.cos(t),s=Math.sin(t);return[c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1];}
+function matRotZ(t){const c=Math.cos(t),s=Math.sin(t);return[c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1];}
+function matTranslate(x,y,z){return[1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1];}
+function matScale(x,y,z){return[x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1];}
+function matPerspective(fovRad,aspect,near,far){
+ const f=1/Math.tan(fovRad/2),nf=1/(near-far);
+ return[f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0];
+}
+function transformPoint(m,p){ /* 回傳 clip space [x,y,z,w] */
+ return[
+  m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],
+  m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],
+  m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14],
+  m[3]*p[0]+m[7]*p[1]+m[11]*p[2]+m[15]
+ ];
+}
+function transformDir(m,p){ /* 方向向量：忽略平移（本頁模型矩陣為純旋轉，法線可直接用） */
+ return[
+  m[0]*p[0]+m[4]*p[1]+m[8]*p[2],
+  m[1]*p[0]+m[5]*p[1]+m[9]*p[2],
+  m[2]*p[0]+m[6]*p[1]+m[10]*p[2]
+ ];
+}
+
+/* ================= 光柵化核心 ================= */
+function edgeFunction(ax,ay,bx,by,px,py){ /* (b-a) × (p-a) 的 z 分量 = 有號面積×2 */
+ return (bx-ax)*(py-ay)-(by-ay)*(px-ax);
+}
+function barycentric(px,py,a,b,c){
+ const area=edgeFunction(a[0],a[1],b[0],b[1],c[0],c[1]);
+ if(area===0)return null;
+ return[
+  edgeFunction(b[0],b[1],c[0],c[1],px,py)/area,
+  edgeFunction(c[0],c[1],a[0],a[1],px,py)/area,
+  edgeFunction(a[0],a[1],b[0],b[1],px,py)/area
+ ];
+}
+function interpolatePerspective(bary,invWs,values){ /* 透視正確內插單一純量屬性 */
+ let num=0,den=0;
+ for(let i=0;i<3;i++){num+=bary[i]*invWs[i]*values[i];den+=bary[i]*invWs[i];}
+ return den===0?0:num/den;
+}
+function isBackfaceView(faceNormal,centroidView){ /* 相機在檢視空間原點；法線背對相機即背面 */
+ return V.dot(faceNormal,centroidView)>=0;
+}
+function shadePhong(normal,lightDir,viewDir,base,opts){
+ opts=opts||{};
+ const ambient=opts.ambient!==undefined?opts.ambient:0.18;
+ const specStrength=opts.specular!==undefined?opts.specular:0.7;
+ const shininess=opts.shininess!==undefined?opts.shininess:48;
+ const n=V.norm(normal),l=V.norm(lightDir),v=V.norm(viewDir);
+ const diff=Math.max(0,V.dot(n,l));
+ const h=V.norm(V.add(l,v));
+ const spec=specStrength*Math.pow(Math.max(0,V.dot(n,h)),shininess);
+ return[
+  Math.min(1,base[0]*(ambient+diff)+spec),
+  Math.min(1,base[1]*(ambient+diff)+spec),
+  Math.min(1,base[2]*(ambient+diff)+spec)
+ ];
+}
+
+/* ================= 網格 ================= */
+function createCube(size){
+ const s=(size||1.4)/2;
+ const faces=[
+  {n:[0,0,1], c:[0.95,0.45,0.25], v:[[-s,-s,s],[s,-s,s],[s,s,s],[-s,s,s]]},
+  {n:[0,0,-1],c:[0.25,0.55,0.95], v:[[s,-s,-s],[-s,-s,-s],[-s,s,-s],[s,s,-s]]},
+  {n:[1,0,0], c:[0.35,0.85,0.45], v:[[s,-s,s],[s,-s,-s],[s,s,-s],[s,s,s]]},
+  {n:[-1,0,0],c:[0.95,0.80,0.30], v:[[-s,-s,-s],[-s,-s,s],[-s,s,s],[-s,s,-s]]},
+  {n:[0,1,0], c:[0.75,0.45,0.95], v:[[-s,s,s],[s,s,s],[s,s,-s],[-s,s,-s]]},
+  {n:[0,-1,0],c:[0.40,0.80,0.85], v:[[-s,-s,-s],[s,-s,-s],[s,-s,s],[-s,-s,s]]}
+ ];
+ const pos=[],nor=[],col=[],idx=[];
+ faces.forEach(f=>{
+  const base=pos.length;
+  f.v.forEach(p=>{pos.push(p);nor.push(f.n);col.push(f.c);});
+  idx.push([base,base+1,base+2],[base,base+2,base+3]);
+ });
+ return{positions:pos,normals:nor,colors:col,indices:idx,name:"cube"};
+}
+function createTorus(R,r,segU,segV){
+ R=R||0.95;r=r||0.38;segU=segU||40;segV=segV||20;
+ const pos=[],nor=[],col=[],idx=[];
+ for(let i=0;i<=segU;i++){
+  const u=i/segU*Math.PI*2,cu=Math.cos(u),su=Math.sin(u);
+  for(let j=0;j<=segV;j++){
+   const v=j/segV*Math.PI*2,cv=Math.cos(v),sv=Math.sin(v);
+   const cx=R*cu,cy=R*su;
+   pos.push([cx+r*cv*cu,cy+r*cv*su,r*sv]);
+   nor.push([cv*cu,cv*su,sv]);
+   const t=0.5+0.5*Math.sin(u*3);
+   col.push([0.30+0.55*t,0.55,0.95-0.45*t]);
+  }
+ }
+ const stride=segV+1;
+ for(let i=0;i<segU;i++)for(let j=0;j<segV;j++){
+  const a=i*stride+j,b=(i+1)*stride+j;
+  idx.push([a,b,b+1],[a,b+1,a+1]);
+ }
+ return{positions:pos,normals:nor,colors:col,indices:idx,name:"torus"};
+}
+function createTeapotish(segU){
+ /* 旋轉體近似：剖面 (半徑, 高度) 繞 Y 軸旋轉；非 Utah teapot，無壺嘴把手 */
+ segU=segU||40;
+ const profile=[
+  [0.02,-0.75],[0.55,-0.75],[0.85,-0.55],[0.98,-0.20],[0.95,0.15],
+  [0.78,0.42],[0.55,0.55],[0.58,0.62],[0.40,0.72],[0.18,0.80],[0.10,0.90],[0.02,0.95]
+ ];
+ const pos=[],nor=[],col=[],idx=[];
+ for(let i=0;i<=segU;i++){
+  const u=i/segU*Math.PI*2,cu=Math.cos(u),su=Math.sin(u);
+  for(let j=0;j<profile.length;j++){
+   const rad=profile[j][0],y=profile[j][1];
+   const pPrev=profile[Math.max(0,j-1)],pNext=profile[Math.min(profile.length-1,j+1)];
+   const dr=pNext[0]-pPrev[0],dy=pNext[1]-pPrev[1];
+   const nl=Math.hypot(dy,dr)||1;
+   const nr=dy/nl,ny=-dr/nl; /* 剖面切線的法線 */
+   pos.push([rad*cu,y,rad*su]);
+   nor.push(V.norm([nr*cu,ny,nr*su]));
+   col.push([0.92,0.72,0.45]);
+  }
+ }
+ const stride=profile.length;
+ for(let i=0;i<segU;i++)for(let j=0;j<profile.length-1;j++){
+  const a=i*stride+j,b=(i+1)*stride+j;
+  idx.push([a,a+1,b+1],[a,b+1,b]);
+ }
+ return{positions:pos,normals:nor,colors:col,indices:idx,name:"teapot"};
+}
+const MESHES={cube:createCube,torus:createTorus,teapot:createTeapotish};
+
+/* ================= 渲染到緩衝（純函數，可測） =================
+   opts: {mesh, angleX, angleY, fovDeg, shade:'flat|gouraud|phong',
+          cull, lightDir, specular, distance}
+   回傳 {data:Uint8ClampedArray(RGBA), width, height,
+         stats:{triangles,drawn,culled,clipped,pixels}, wire:[螢幕座標線段]} */
+function renderFrame(W,H,opts){
+ opts=opts||{};
+ const mesh=typeof opts.mesh==="string"?MESHES[opts.mesh]():opts.mesh||createTorus();
+ const shade=opts.shade||"phong";
+ const cull=opts.cull!==false;
+ const dist=opts.distance||4.2;
+ const model=matMul(matRotX(opts.angleX||0),matRotY(opts.angleY||0));
+ const view=matTranslate(0,0,-dist);
+ const proj=matPerspective((opts.fovDeg||55)*Math.PI/180,W/H,0.1,50);
+ const mvp=matMul(proj,matMul(view,model));
+ const mv=matMul(view,model);
+ const lightDir=V.norm(opts.lightDir||[0.6,0.8,0.7]);
+
+ const data=new Uint8ClampedArray(W*H*4);
+ for(let i=0;i<W*H;i++){ /* 背景垂直漸層 */
+  const y=(i/W)|0,t=y/Math.max(1,H-1);
+  data[i*4]=8+10*t;data[i*4+1]=12+14*t;data[i*4+2]=22+26*t;data[i*4+3]=255;
+ }
+ const zbuf=new Float32Array(W*H).fill(-Infinity); /* 存 1/w，越大越近 */
+ const wire=[];
+ let drawn=0,culled=0,clipped=0,pixels=0;
+
+ for(const tri of mesh.indices){
+  const viewPos=tri.map(i=>{const c=transformPoint(mv,mesh.positions[i]);return[c[0],c[1],c[2]];});
+  const faceN=V.cross(V.sub(viewPos[1],viewPos[0]),V.sub(viewPos[2],viewPos[0]));
+  const centroid=V.scale(V.add(V.add(viewPos[0],viewPos[1]),viewPos[2]),1/3);
+  if(cull&&isBackfaceView(faceN,centroid)){culled++;continue;}
+
+  const scr=[],invWs=[];
+  let bad=false;
+  for(let k=0;k<3;k++){
+   const clip=transformPoint(mvp,mesh.positions[tri[k]]);
+   if(clip[3]<=1e-6){bad=true;break;} /* 簡化：不做裁剪，整顆丟棄 */
+   const ndc=[clip[0]/clip[3],clip[1]/clip[3],clip[2]/clip[3]];
+   scr.push([(ndc[0]*0.5+0.5)*(W-1),(0.5-ndc[1]*0.5)*(H-1)]);
+   invWs.push(1/clip[3]);
+  }
+  if(bad){clipped++;continue;}
+  drawn++;
+  wire.push([scr[0],scr[1]],[scr[1],scr[2]],[scr[2],scr[0]]);
+
+  const vNormals=tri.map(i=>V.norm(transformDir(model,mesh.normals[i])));
+  const vColors=tri.map(i=>mesh.colors[i]);
+  const flatColor=shade!=="flat"?null:shadePhong(V.norm(transformDir(model,V.norm(
+    V.cross(V.sub(mesh.positions[tri[1]],mesh.positions[tri[0]]),
+            V.sub(mesh.positions[tri[2]],mesh.positions[tri[0]]))))),
+    lightDir,[0,0,1],
+    V.scale(V.add(V.add(vColors[0],vColors[1]),vColors[2]),1/3),
+    {specular:opts.specular});
+  const gouraud=shade!=="gouraud"?null:
+   vNormals.map((n,k)=>shadePhong(n,lightDir,[0,0,1],vColors[k],{specular:opts.specular}));
+  const specK=opts.specular!==undefined?opts.specular:0.7;
+  const lx=lightDir[0],ly=lightDir[1],lz=lightDir[2];
+  const hx=lx,hy=ly,hz=lz+1,hLen=Math.hypot(hx,hy,hz)||1; /* half-vector（視線 +z） */
+
+  const minX=Math.max(0,Math.floor(Math.min(scr[0][0],scr[1][0],scr[2][0])));
+  const maxX=Math.min(W-1,Math.ceil(Math.max(scr[0][0],scr[1][0],scr[2][0])));
+  const minY=Math.max(0,Math.floor(Math.min(scr[0][1],scr[1][1],scr[2][1])));
+  const maxY=Math.min(H-1,Math.ceil(Math.max(scr[0][1],scr[1][1],scr[2][1])));
+  const area=edgeFunction(scr[0][0],scr[0][1],scr[1][0],scr[1][1],scr[2][0],scr[2][1]);
+  if(area===0)continue;
+
+  for(let y=minY;y<=maxY;y++){
+   for(let x=minX;x<=maxX;x++){
+    const px=x+0.5,py=y+0.5;
+    const w0=edgeFunction(scr[1][0],scr[1][1],scr[2][0],scr[2][1],px,py)/area;
+    const w1=edgeFunction(scr[2][0],scr[2][1],scr[0][0],scr[0][1],px,py)/area;
+    const w2=1-w0-w1;
+    if(w0<0||w1<0||w2<0)continue;
+    /* 透視正確權重：bary_i * (1/w_i)，正規化後即內插係數 */
+    const a0=w0*invWs[0],a1=w1*invWs[1],a2=w2*invWs[2];
+    const invW=a0+a1+a2;
+    const pi=y*W+x;
+    if(invW<=zbuf[pi])continue; /* Z-buffer：更近（1/w 更大）才寫入 */
+    zbuf[pi]=invW;
+    let r,g,b;
+    if(shade==="flat"){
+     r=flatColor[0];g=flatColor[1];b=flatColor[2];
+    }else if(shade==="gouraud"){
+     const s=1/invW;
+     r=(a0*gouraud[0][0]+a1*gouraud[1][0]+a2*gouraud[2][0])*s;
+     g=(a0*gouraud[0][1]+a1*gouraud[1][1]+a2*gouraud[2][1])*s;
+     b=(a0*gouraud[0][2]+a1*gouraud[1][2]+a2*gouraud[2][2])*s;
+    }else{ /* Phong：內插法線與底色，逐像素打光（與 shadePhong 相同公式） */
+     const s=1/invW;
+     let nx=(a0*vNormals[0][0]+a1*vNormals[1][0]+a2*vNormals[2][0])*s;
+     let ny=(a0*vNormals[0][1]+a1*vNormals[1][1]+a2*vNormals[2][1])*s;
+     let nz=(a0*vNormals[0][2]+a1*vNormals[1][2]+a2*vNormals[2][2])*s;
+     const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
+     const diff=Math.max(0,nx*lx+ny*ly+nz*lz);
+     const spec=specK*Math.pow(Math.max(0,(nx*hx+ny*hy+nz*hz)/hLen),48);
+     const amb=0.18+diff;
+     r=Math.min(1,(a0*vColors[0][0]+a1*vColors[1][0]+a2*vColors[2][0])*s*amb+spec);
+     g=Math.min(1,(a0*vColors[0][1]+a1*vColors[1][1]+a2*vColors[2][1])*s*amb+spec);
+     b=Math.min(1,(a0*vColors[0][2]+a1*vColors[1][2]+a2*vColors[2][2])*s*amb+spec);
+    }
+    data[pi*4]=r*255;data[pi*4+1]=g*255;data[pi*4+2]=b*255;data[pi*4+3]=255;
+    pixels++;
+   }
+  }
+ }
+ return{data,width:W,height:H,wire,
+  stats:{triangles:mesh.indices.length,drawn,culled,clipped,pixels}};
+}
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+const state={angleX:0.55,angleY:0.6,playing:true,dragging:false,lastX:0,lastY:0,fps:0,lastT:0};
+const meshCache={};
+function currentMesh(name){if(!meshCache[name])meshCache[name]=MESHES[name]();return meshCache[name];}
+
+function draw(){
+ const canvas=$("view");
+ let ctx=null;
+ try{ctx=canvas.getContext("2d");}catch(e){ctx=null;}
+ const scale=parseFloat($("rngScale").value);
+ const W=Math.max(40,Math.round(480*scale)),H=Math.round(W*0.75);
+ const lightAz=parseFloat($("rngLight").value)*Math.PI/180;
+ const frame=renderFrame(W,H,{
+  mesh:currentMesh($("selMesh").value),
+  angleX:state.angleX,angleY:state.angleY,
+  fovDeg:parseFloat($("rngFov").value),
+  shade:$("selShade").value,
+  cull:$("chkCull").checked,
+  lightDir:[Math.sin(lightAz),0.75,Math.cos(lightAz)],
+  specular:parseFloat($("rngSpec").value)
+ });
+ if(ctx&&typeof ImageData!=="undefined"){
+  const off=document.createElement("canvas");off.width=W;off.height=H;
+  let octx=null;try{octx=off.getContext("2d");}catch(e){octx=null;}
+  if(octx){
+   octx.putImageData(new ImageData(frame.data,W,H),0,0);
+   ctx.imageSmoothingEnabled=false;
+   ctx.clearRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(off,0,0,canvas.width,canvas.height);
+   if($("chkWire").checked){
+    ctx.strokeStyle="rgba(120,220,255,0.55)";ctx.lineWidth=1;ctx.beginPath();
+    const sx=canvas.width/W,sy=canvas.height/H;
+    for(const seg of frame.wire){
+     ctx.moveTo(seg[0][0]*sx,seg[0][1]*sy);
+     ctx.lineTo(seg[1][0]*sx,seg[1][1]*sy);
+    }
+    ctx.stroke();
+   }
+  }
+ }
+ $("stTri").textContent=frame.stats.drawn+" / "+frame.stats.triangles;
+ $("stCull").textContent=frame.stats.culled;
+ $("stPix").textContent=frame.stats.pixels.toLocaleString();
+ $("status").textContent="內部緩衝 "+W+"×"+H+"，著色模式 "+
+  $("selShade").selectedOptions[0].textContent+"。";
+ return frame;
+}
+function syncLabels(){
+ $("vScale").textContent="（"+$("rngScale").value+"×）";
+ $("vFov").textContent="（"+$("rngFov").value+"°）";
+ $("vLight").textContent="（"+$("rngLight").value+"°）";
+ $("vSpec").textContent="（"+$("rngSpec").value+"）";
+}
+function loop(t){
+ if(state.lastT){
+  const dt=(t-state.lastT)/1000;
+  if(dt>0)state.fps=state.fps?state.fps*0.9+(1/dt)*0.1:1/dt;
+  $("stFps").textContent=state.fps.toFixed(0);
+ }
+ state.lastT=t;
+ if(state.playing&&$("chkSpin").checked&&!state.dragging)state.angleY+=0.012;
+ draw();
+ if(state.playing&&typeof requestAnimationFrame!=="undefined")requestAnimationFrame(loop);
+}
+function init(){
+ syncLabels();
+ ["rngScale","rngFov","rngLight","rngSpec"].forEach(id=>
+  $(id).addEventListener("input",()=>{syncLabels();draw();}));
+ ["selMesh","selShade","chkWire","chkCull"].forEach(id=>
+  $(id).addEventListener("change",()=>{draw();}));
+ $("btnReset").addEventListener("click",()=>{state.angleX=0.55;state.angleY=0.6;draw();});
+ $("btnPause").addEventListener("click",()=>{
+  state.playing=!state.playing;
+  $("btnPause").textContent=state.playing?"暫停":"播放";
+  if(state.playing&&typeof requestAnimationFrame!=="undefined"){
+   state.lastT=0;requestAnimationFrame(loop);
+  }else draw();
+ });
+ const canvas=$("view");
+ canvas.addEventListener("pointerdown",e=>{
+  state.dragging=true;state.lastX=e.clientX;state.lastY=e.clientY;
+ });
+ canvas.addEventListener("pointermove",e=>{
+  if(!state.dragging)return;
+  state.angleY+=(e.clientX-state.lastX)*0.01;
+  state.angleX+=(e.clientY-state.lastY)*0.01;
+  state.angleX=Math.max(-1.5,Math.min(1.5,state.angleX));
+  state.lastX=e.clientX;state.lastY=e.clientY;
+  if(!state.playing)draw();
+ });
+ ["pointerup","pointerleave","pointercancel"].forEach(ev=>
+  canvas.addEventListener(ev,()=>{state.dragging=false;}));
+ draw();
+ if(typeof requestAnimationFrame!=="undefined")requestAnimationFrame(loop);
+}
+init(); /* script 位於 body 結尾，DOM 已解析完成 */
+
+window.__app={
+ V,matIdentity,matMul,matRotX,matRotY,matRotZ,matTranslate,matScale,
+ matPerspective,transformPoint,transformDir,
+ edgeFunction,barycentric,interpolatePerspective,isBackfaceView,shadePhong,
+ createCube,createTorus,createTeapotish,renderFrame,state,draw
+};
+</script>
+</body>
+</html>
